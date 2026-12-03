@@ -1,0 +1,107 @@
+name: 관리자 페이지 게시
+
+on:
+  push:
+    branches: [main]
+    paths: [source-ref.txt]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: admin-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: 게시할 기록 번호 받기
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: publisher
+
+      - name: 기록 번호 확인
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(cat publisher/source-ref.txt)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: 비공개 원본을 읽을 수 있는 토큰 받기
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: HY3D-co-ltd
+          repositories: hanyang3d-source
+          permission-contents: read
+
+      - name: 관리자 화면을 만드는 데 필요한 파일 받기
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: HY3D-co-ltd/hanyang3d-source
+          ref: ${{ steps.ref.outputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+          path: source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /admin/
+            !/admin/shortcuts.json
+
+      - name: Node.js 준비
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: 관리자 화면 빌드
+        working-directory: source/admin
+        env:
+          ADMIN_LOGIN_URL: ${{ vars.ADMIN_LOGIN_URL }}
+          ADMIN_SITE_URL: ${{ vars.ADMIN_SITE_URL }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: 배포 파일 다섯 개만 별도 폴더에 복사
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir pages
+          [[ -d source/admin/dist && ! -L source/admin/dist ]]
+          for name in index.html app.js app.css config.js THIRD-PARTY.txt; do
+            file="source/admin/dist/$name"
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]]
+            install -m 0644 "$file" "pages/$name"
+          done
+
+      - name: 관리자 화면 게시본 전달
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: pages
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: GitHub Pages에 게시
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
